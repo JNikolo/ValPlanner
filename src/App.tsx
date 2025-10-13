@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { LuTrash2, LuDownload, LuGrid3X3, LuBox, LuLayers, LuRotateCcw } from 'react-icons/lu';
+import { Canvas, type ThreeEvent } from '@react-three/fiber'
+import { OrbitControls, Grid as DreiGrid } from '@react-three/drei'
 
 const BUILDING_PIECES: { [key: string]: BuildingPiece[] } = {
   floors: [
@@ -50,6 +52,121 @@ const MATERIAL_NAMES: { [key: string]: string } = {
   tar: 'Tar',
 };
 
+interface BuildingPieceProps {
+  piece: BuildingPiece;
+  position: [number, number, number];
+}
+
+function BuildingPieceComponent({ piece, position }: BuildingPieceProps) {
+  return (
+    <mesh 
+      position={position}
+      castShadow
+      receiveShadow
+    >
+      <boxGeometry args={[piece.width, piece.height, piece.depth]} />
+      <meshStandardMaterial 
+        color={piece.color}
+        roughness={0.7}
+        metalness={0.2}
+      />
+    </mesh>
+  );
+}
+
+interface SceneProps {
+  grid: { [key: string]: BuildingPiece };
+  showGrid: boolean;
+  currentLayer: number;
+  onPlace: (x: number, y: number, z: number) => void;
+}
+
+function ClickablePlane({ currentLayer, onPlace }: { 
+  currentLayer: number; 
+  onPlace: (x: number, y: number, z: number) => void;
+}) {
+  const handleClick = (event: ThreeEvent<MouseEvent>) => {
+    event.stopPropagation();
+    const point = event.point;
+    const x = Math.round(point.x + 15);
+    const y = Math.round(point.z + 15);
+    
+    if (x >= 0 && x < 30 && y >= 0 && y < 30) {
+      onPlace(x, y, currentLayer);
+    }
+  };
+
+  return (
+    <mesh 
+      rotation={[-Math.PI / 2, 0, 0]} 
+      position={[0, currentLayer * 2, 0]} 
+      onClick={handleClick}
+    >
+      <planeGeometry args={[30, 30]} />
+      <meshBasicMaterial visible={false} />
+    </mesh>
+  );
+}
+
+function Scene({ grid, showGrid, currentLayer, onPlace }: SceneProps) {
+  return (
+    <>
+      <OrbitControls 
+        enableDamping
+        dampingFactor={0.05}
+        minDistance={5}
+        maxDistance={50}
+        maxPolarAngle={Math.PI / 2}
+      />
+
+      <ambientLight intensity={0.6} />
+      <directionalLight
+        position={[10, 20, 10]}
+        intensity={0.8}
+        castShadow
+        shadow-mapSize-width={2048}
+        shadow-mapSize-height={2048}
+      />
+
+      {showGrid && (
+        <DreiGrid
+          args={[30, 30]}
+          cellSize={1}
+          cellThickness={0.5}
+          cellColor="#444444"
+          sectionSize={5}
+          sectionThickness={1}
+          sectionColor="#666666"
+          fadeDistance={50}
+          fadeStrength={1}
+          infiniteGrid={false}
+        />
+      )}
+
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.01, 0]} receiveShadow>
+        <planeGeometry args={[30, 30]} />
+        <meshStandardMaterial color="#1a4d2e" />
+      </mesh>
+
+      <ClickablePlane 
+        currentLayer={currentLayer}
+        onPlace={onPlace}
+      />
+
+      {Object.entries(grid).map(([key, piece]) => {
+        const [x, y, z] = key.split(',').map(Number);
+        const position: [number, number, number] = [
+          x - 15,
+          z * 2 + piece.height / 2,
+          y - 15
+        ];
+        return <BuildingPieceComponent key={key} piece={piece} position={position} />;
+      })}
+    </>
+  );
+}
+
+
 
 function App() {
   const [activeCategory, setActiveCategory] = useState('floors');
@@ -67,6 +184,44 @@ function App() {
 
   const resetView = () => {
     setCurrentLayer(0);
+  };
+
+  const placePiece = (x: number, y: number, z: number) => {
+    const key = `${x},${y},${z}`;
+    
+    setGrid(prev => {
+      const newGrid = { ...prev };
+      
+      if (newGrid[key]) {
+        // Remove piece if already exists
+        delete newGrid[key];
+      } else {
+        // Add new piece
+        newGrid[key] = selectedPiece;
+      }
+      
+      return newGrid;
+    });
+
+    // Update materials count
+    setMaterials(prev => {
+      const newMaterials = { ...prev };
+      
+      Object.entries(selectedPiece.materials).forEach(([material, amount]) => {
+        if (grid[key]) {
+          // Removing piece, subtract materials
+          newMaterials[material] = (newMaterials[material] || 0) - amount;
+          if (newMaterials[material] <= 0) {
+            delete newMaterials[material];
+          }
+        } else {
+          // Adding piece, add materials
+          newMaterials[material] = (newMaterials[material] || 0) + amount;
+        }
+      });
+      
+      return newMaterials;
+    });
   };
 
   return (
@@ -157,10 +312,18 @@ function App() {
             </div>
 
             <div className="w-full h-[400px] md:h-[500px] bg-slate-950 rounded overflow-hidden shadow-inner border-2 border-slate-700">
-              {/* 3D Canvas would go here */}
-              <div className="w-full h-full flex items-center justify-center text-slate-500">
-                3D View Placeholder
-              </div>
+              <Canvas 
+                className="w-full h-full"
+                camera={{ position: [20, 20, 20], fov: 60 }}
+                shadows
+              >
+                <Scene 
+                  grid={grid}
+                  showGrid={showGrid}
+                  currentLayer={currentLayer}
+                  onPlace={placePiece}
+                />
+              </Canvas>
             </div>
 
             <div className="mt-3 md:mt-4 space-y-2">
