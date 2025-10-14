@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   LuTrash2,
   LuDownload,
@@ -6,43 +6,118 @@ import {
   LuBox,
   LuLayers,
   LuRotateCcw,
+  LuHammer,
+  LuEye,
 } from "react-icons/lu";
 import { Canvas, type ThreeEvent } from "@react-three/fiber";
-import { OrbitControls, Grid as DreiGrid } from "@react-three/drei";
+import { OrbitControls, Grid as DreiGrid, Text } from "@react-three/drei";
 import { BUILDING_PIECES, MATERIAL_NAMES } from "./constants";
 import { type BuildingPiece } from "./types";
+import type * as THREE from "three";
 
-interface BuildingPieceProps {
-  piece: BuildingPiece;
-  position: [number, number, number];
+enum BuildingMode {
+  BUILD = "build",
+  DESTROY = "destroy",
+  INSPECT = "inspect",
 }
 
-function BuildingPieceComponent({ piece, position }: BuildingPieceProps) {
+interface PlacedPiece extends BuildingPiece {
+  rotation: number; // 0, 90, 180, 270 degrees
+  canPlace?: boolean; // For preview validation
+}
+
+interface BuildingPieceProps {
+  piece: PlacedPiece;
+  position: [number, number, number];
+  isPreview?: boolean;
+  isSelected?: boolean;
+}
+
+function BuildingPieceComponent({
+  piece,
+  position,
+  isPreview = false,
+  isSelected = false,
+}: BuildingPieceProps) {
+  const meshRef = useRef<THREE.Mesh>(null);
+
+  // Apply rotation
+  const rotation: [number, number, number] = [
+    0,
+    (piece.rotation * Math.PI) / 180,
+    0,
+  ];
+
   return (
-    <mesh position={position} castShadow receiveShadow>
-      <boxGeometry args={[piece.width, piece.height, piece.depth]} />
-      <meshStandardMaterial
-        color={piece.color}
-        roughness={0.7}
-        metalness={0.2}
-      />
-    </mesh>
+    <group position={position} rotation={rotation}>
+      <mesh ref={meshRef} castShadow receiveShadow>
+        <boxGeometry args={[piece.width, piece.height, piece.depth]} />
+        <meshStandardMaterial
+          color={piece.color}
+          roughness={0.7}
+          metalness={0.2}
+          transparent={isPreview}
+          opacity={isPreview ? 0.6 : 1.0}
+        />
+      </mesh>
+
+      {/* Selection highlight: slightly bigger wireframe mesh */}
+      {isSelected && (
+        <mesh position={[0, 0, 0]}>
+          <boxGeometry
+            args={[piece.width * 1.02, piece.height * 1.02, piece.depth * 1.02]}
+          />
+          <meshBasicMaterial
+            color="#ffff00"
+            wireframe
+            transparent
+            opacity={0.5}
+          />
+        </mesh>
+      )}
+
+      {!piece.canPlace && isPreview && (
+        <Text
+          position={[0, piece.height + 0.5, 0]}
+          fontSize={0.3}
+          color="red"
+          anchorX="center"
+          anchorY="middle"
+        >
+          Cannot Place
+        </Text>
+      )}
+    </group>
   );
 }
 
 interface SceneProps {
-  grid: { [key: string]: BuildingPiece };
+  grid: { [key: string]: PlacedPiece };
   showGrid: boolean;
   currentLayer: number;
+  buildingMode: BuildingMode;
+  selectedPiece: BuildingPiece;
+  pieceRotation: number;
+  previewPosition: [number, number, number] | null;
+  selectedGridKey: string | null;
   onPlace: (x: number, y: number, z: number) => void;
+  onSelect: (key: string | null) => void;
+  onHover: (x: number, y: number, z: number) => void;
+  onHoverEnd: () => void;
 }
 
 function ClickablePlane({
   currentLayer,
+  buildingMode,
   onPlace,
+  onHover,
+  onHoverEnd,
 }: {
   currentLayer: number;
+  buildingMode: BuildingMode;
   onPlace: (x: number, y: number, z: number) => void;
+  onHover: (x: number, y: number, z: number) => void;
+  onHoverEnd: () => void;
 }) {
   const handleClick = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
@@ -55,11 +130,25 @@ function ClickablePlane({
     }
   };
 
+  const handlePointerMove = (event: ThreeEvent<PointerEvent>) => {
+    if (buildingMode === BuildingMode.BUILD) {
+      const point = event.point;
+      const x = Math.round(point.x + 15);
+      const y = Math.round(point.z + 15);
+
+      if (x >= 0 && x < 30 && y >= 0 && y < 30) {
+        onHover(x, y, currentLayer);
+      }
+    }
+  };
+
   return (
     <mesh
       rotation={[-Math.PI / 2, 0, 0]}
       position={[0, currentLayer * 2, 0]}
       onClick={handleClick}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={() => onHoverEnd()}
     >
       <planeGeometry args={[30, 30]} />
       <meshBasicMaterial visible={false} />
@@ -67,7 +156,33 @@ function ClickablePlane({
   );
 }
 
-function Scene({ grid, showGrid, currentLayer, onPlace }: SceneProps) {
+function Scene({
+  grid,
+  showGrid,
+  currentLayer,
+  buildingMode,
+  selectedPiece,
+  pieceRotation,
+  previewPosition,
+  selectedGridKey,
+  onPlace,
+  onSelect,
+  onHover,
+  onHoverEnd,
+}: SceneProps) {
+  const handlePieceClick = (key: string, event: ThreeEvent<MouseEvent>) => {
+    event.stopPropagation();
+
+    const [gx, gy, gz] = key.split(",").map(Number);
+
+    if (buildingMode === BuildingMode.DESTROY) {
+      // ask parent to remove the piece at exact coordinates
+      onPlace(gx, gy, gz);
+    } else if (buildingMode === BuildingMode.INSPECT) {
+      onSelect(selectedGridKey === key ? null : key);
+    }
+  };
+
   return (
     <>
       <OrbitControls
@@ -111,8 +226,15 @@ function Scene({ grid, showGrid, currentLayer, onPlace }: SceneProps) {
         <meshStandardMaterial color="#1a4d2e" />
       </mesh>
 
-      <ClickablePlane currentLayer={currentLayer} onPlace={onPlace} />
+      <ClickablePlane
+        currentLayer={currentLayer}
+        buildingMode={buildingMode}
+        onPlace={onPlace}
+        onHover={onHover}
+        onHoverEnd={onHoverEnd}
+      />
 
+      {/* Render placed pieces */}
       {Object.entries(grid).map(([key, piece]) => {
         const [x, y, z] = key.split(",").map(Number);
         const position: [number, number, number] = [
@@ -121,9 +243,32 @@ function Scene({ grid, showGrid, currentLayer, onPlace }: SceneProps) {
           y - 15,
         ];
         return (
-          <BuildingPieceComponent key={key} piece={piece} position={position} />
+          <group key={key} onClick={(e) => handlePieceClick(key, e)}>
+            <BuildingPieceComponent
+              piece={piece}
+              position={position}
+              isSelected={selectedGridKey === key}
+            />
+          </group>
         );
       })}
+
+      {/* Render preview piece */}
+      {previewPosition && buildingMode === BuildingMode.BUILD && (
+        <BuildingPieceComponent
+          piece={{
+            ...selectedPiece,
+            rotation: pieceRotation,
+            canPlace: true, // TODO: Add validation logic
+          }}
+          position={[
+            previewPosition[0] - 15,
+            previewPosition[2] * 2 + selectedPiece.height / 2,
+            previewPosition[1] - 15,
+          ]}
+          isPreview={true}
+        />
+      )}
     </>
   );
 }
@@ -132,50 +277,118 @@ function App() {
   const [activeCategory, setActiveCategory] = useState("floors");
   const [selectedPiece, setSelectedPiece] = useState(BUILDING_PIECES.floors[0]);
   const [safetyBuffer, setSafetyBuffer] = useState(false);
-  const [grid, setGrid] = useState<{ [key: string]: BuildingPiece }>({});
+  const [grid, setGrid] = useState<{ [key: string]: PlacedPiece }>({});
   const [materials, setMaterials] = useState<{ [key: string]: number }>({});
   const [showGrid, setShowGrid] = useState(true);
   const [currentLayer, setCurrentLayer] = useState(0);
 
+  // New building tool states
+  const [buildingMode, setBuildingMode] = useState<BuildingMode>(
+    BuildingMode.BUILD
+  );
+  const [pieceRotation, setPieceRotation] = useState(0);
+  const [previewPosition, setPreviewPosition] = useState<
+    [number, number, number] | null
+  >(null);
+  const [selectedGridKey, setSelectedGridKey] = useState<string | null>(null);
+
   const clearGrid = () => {
     setGrid({});
     setMaterials({});
+    setSelectedGridKey(null);
   };
 
   const resetView = () => {
     setCurrentLayer(0);
+    setSelectedGridKey(null);
+  };
+
+  const rotatePiece = () => {
+    setPieceRotation((prev) => (prev + 90) % 360);
+  };
+
+  const handleHover = (x: number, y: number, z: number) => {
+    if (buildingMode === BuildingMode.BUILD) {
+      setPreviewPosition([x, y, z]);
+    }
+  };
+
+  const handleHoverEnd = () => {
+    setPreviewPosition(null);
   };
 
   const placePiece = (x: number, y: number, z: number) => {
+    console.log("placePiece called", x, y, z);
+    console.log(materials);
+    if (buildingMode === BuildingMode.DESTROY) {
+      // Find and remove piece at this position
+      const keys = Object.keys(grid);
+      for (const key of keys) {
+        const [gx, gy, gz] = key.split(",").map(Number);
+        if (
+          Math.abs(gx - x) < 0.5 &&
+          Math.abs(gy - y) < 0.5 &&
+          Math.abs(gz - z) < 0.5
+        ) {
+          removePiece(key);
+          break;
+        }
+      }
+      return;
+    }
+
+    if (buildingMode !== BuildingMode.BUILD) return;
+
     const key = `${x},${y},${z}`;
 
     setGrid((prev) => {
       const newGrid = { ...prev };
 
       if (newGrid[key]) {
-        // Remove piece if already exists
+        // Piece already exists — remove it
+        updateMaterials(newGrid[key], "remove");
         delete newGrid[key];
       } else {
         // Add new piece
-        newGrid[key] = selectedPiece;
+        newGrid[key] = {
+          ...selectedPiece,
+          rotation: pieceRotation,
+        };
+        updateMaterials(selectedPiece, "add");
       }
 
       return newGrid;
     });
+  };
 
-    // Update materials count
+  const removePiece = (key: string) => {
+    const piece = grid[key];
+    if (!piece) return;
+
+    setGrid((prev) => {
+      const newGrid = { ...prev };
+      delete newGrid[key];
+      return newGrid;
+    });
+
+    updateMaterials(piece, "remove");
+
+    if (selectedGridKey === key) {
+      setSelectedGridKey(null);
+    }
+  };
+
+  const updateMaterials = (piece: BuildingPiece, action: "add" | "remove") => {
     setMaterials((prev) => {
       const newMaterials = { ...prev };
 
-      Object.entries(selectedPiece.materials).forEach(([material, amount]) => {
-        if (grid[key]) {
-          // Removing piece, subtract materials
+      Object.entries(piece.materials).forEach(([material, amount]) => {
+        if (action === "remove") {
           newMaterials[material] = (newMaterials[material] || 0) - amount;
           if (newMaterials[material] <= 0) {
             delete newMaterials[material];
           }
         } else {
-          // Adding piece, add materials
           newMaterials[material] = (newMaterials[material] || 0) + amount;
         }
       });
@@ -184,21 +397,135 @@ function App() {
     });
   };
 
+  const handleModeChange = (mode: BuildingMode) => {
+    setBuildingMode(mode);
+    setSelectedGridKey(null);
+    setPreviewPosition(null);
+  };
+
+  // Keyboard shortcuts
+  const handleKeyPress = (e: React.KeyboardEvent) => {
+    switch (e.key) {
+      case "r":
+      case "R":
+        if (buildingMode === BuildingMode.BUILD) {
+          rotatePiece();
+        }
+        break;
+      case "1":
+        handleModeChange(BuildingMode.BUILD);
+        break;
+      case "2":
+        handleModeChange(BuildingMode.DESTROY);
+        break;
+      case "3":
+        handleModeChange(BuildingMode.INSPECT);
+        break;
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-800 via-slate-700 to-slate-900 p-4 md:p-6">
+    <div
+      className="min-h-screen bg-gradient-to-br from-slate-800 via-slate-700 to-slate-900 p-4 md:p-6"
+      onKeyDown={handleKeyPress}
+      tabIndex={0}
+    >
       <div className="max-w-7xl mx-auto">
         <div className="bg-slate-900/90 rounded-lg shadow-2xl p-4 md:p-6 mb-4 md:mb-6 border border-amber-600/30">
           <h1 className="text-2xl md:text-3xl font-bold text-amber-400 mb-2">
             Valheim Building Calculator
           </h1>
           <p className="text-sm md:text-base text-slate-300">
-            Click to place • Drag to rotate • Mouse wheel to zoom
+            {buildingMode === BuildingMode.BUILD &&
+              "Click to place • R to rotate • Hover to preview"}
+            {buildingMode === BuildingMode.DESTROY && "Click pieces to destroy"}
+            {buildingMode === BuildingMode.INSPECT && "Click pieces to inspect"}
           </p>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 md:gap-6">
-          {/* Piece Selection */}
+          {/* Building Tools & Piece Selection */}
           <div className="lg:col-span-1 bg-slate-900/90 rounded-lg shadow-xl p-4 border border-amber-600/30">
+            {/* Building Mode Selection */}
+            <div className="mb-4">
+              <h3 className="text-lg font-semibold text-amber-400 mb-3">
+                Building Tools
+              </h3>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  onClick={() => handleModeChange(BuildingMode.BUILD)}
+                  className={`p-2 rounded flex flex-col items-center gap-1 transition ${
+                    buildingMode === BuildingMode.BUILD
+                      ? "bg-amber-600 text-white"
+                      : "bg-slate-700 text-slate-300 hover:bg-slate-600"
+                  }`}
+                >
+                  <LuHammer size={20} />
+                  <span className="text-xs">Build</span>
+                </button>
+                <button
+                  onClick={() => handleModeChange(BuildingMode.DESTROY)}
+                  className={`p-2 rounded flex flex-col items-center gap-1 transition ${
+                    buildingMode === BuildingMode.DESTROY
+                      ? "bg-red-600 text-white"
+                      : "bg-slate-700 text-slate-300 hover:bg-slate-600"
+                  }`}
+                >
+                  <LuTrash2 size={20} />
+                  <span className="text-xs">Destroy</span>
+                </button>
+                <button
+                  onClick={() => handleModeChange(BuildingMode.INSPECT)}
+                  className={`p-2 rounded flex flex-col items-center gap-1 transition ${
+                    buildingMode === BuildingMode.INSPECT
+                      ? "bg-blue-600 text-white"
+                      : "bg-slate-700 text-slate-300 hover:bg-slate-600"
+                  }`}
+                >
+                  <LuEye size={20} />
+                  <span className="text-xs">Inspect</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Rotation Controls */}
+            {buildingMode === BuildingMode.BUILD && (
+              <div className="mb-4 p-3 bg-slate-800 rounded">
+                <div className="flex justify-between items-center">
+                  <span className="text-sm text-slate-300">
+                    Rotation: {pieceRotation}°
+                  </span>
+                  <button
+                    onClick={rotatePiece}
+                    className="p-2 bg-amber-600 text-white rounded hover:bg-amber-700 transition"
+                    title="Rotate (R)"
+                  >
+                    <LuRotateCcw size={16} />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Selected Piece Info */}
+            {selectedGridKey && (
+              <div className="mb-4 p-3 bg-blue-900/50 rounded border border-blue-600/30">
+                <h4 className="text-sm font-semibold text-blue-400 mb-2">
+                  Selected Piece
+                </h4>
+                <div className="text-xs text-slate-300">
+                  <p>{grid[selectedGridKey]?.name}</p>
+                  <p>Rotation: {grid[selectedGridKey]?.rotation}°</p>
+                  <p>Position: {selectedGridKey}</p>
+                </div>
+                <button
+                  onClick={() => removePiece(selectedGridKey)}
+                  className="mt-2 w-full py-1 bg-red-600 text-white rounded hover:bg-red-700 text-xs"
+                >
+                  Delete Piece
+                </button>
+              </div>
+            )}
+
             <h2 className="text-lg md:text-xl font-semibold text-amber-400 mb-3 md:mb-4">
               Building Pieces
             </h2>
@@ -219,15 +546,17 @@ function App() {
               ))}
             </div>
 
-            <div className="space-y-2 max-h-64 md:max-h-96 overflow-y-auto">
+            <div className="space-y-2 max-h-64 md:max-h-80 overflow-y-auto">
               {BUILDING_PIECES[activeCategory].map((piece) => (
                 <button
                   key={piece.id}
                   onClick={() => setSelectedPiece(piece)}
+                  disabled={buildingMode !== BuildingMode.BUILD}
                   className={`w-full p-2 md:p-3 rounded text-left transition ${
-                    selectedPiece.id === piece.id
+                    selectedPiece.id === piece.id &&
+                    buildingMode === BuildingMode.BUILD
                       ? "bg-amber-600 text-white shadow-lg"
-                      : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                      : "bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
                   }`}
                 >
                   <div className="flex items-center gap-2">
@@ -293,7 +622,15 @@ function App() {
                   grid={grid}
                   showGrid={showGrid}
                   currentLayer={currentLayer}
+                  buildingMode={buildingMode}
+                  selectedPiece={selectedPiece}
+                  pieceRotation={pieceRotation}
+                  previewPosition={previewPosition}
+                  selectedGridKey={selectedGridKey}
                   onPlace={placePiece}
+                  onSelect={setSelectedGridKey}
+                  onHover={handleHover}
+                  onHoverEnd={handleHoverEnd}
                 />
               </Canvas>
             </div>
@@ -324,6 +661,12 @@ function App() {
 
               <div className="text-xs md:text-sm text-slate-400">
                 <p>
+                  • Mode:{" "}
+                  <span className="text-amber-400 font-medium">
+                    {buildingMode}
+                  </span>
+                </p>
+                <p>
                   • Selected:{" "}
                   <span className="text-amber-400 font-medium">
                     {selectedPiece.name}
@@ -336,10 +679,17 @@ function App() {
                   </span>
                 </p>
               </div>
+
+              <div className="text-xs text-slate-500 bg-slate-800 p-2 rounded">
+                <p>
+                  <strong>Shortcuts:</strong> 1-Build • 2-Destroy • 3-Inspect •
+                  R-Rotate
+                </p>
+              </div>
             </div>
           </div>
 
-          {/* Materials */}
+          {/* Materials - unchanged */}
           <div className="lg:col-span-1 bg-slate-900/90 rounded-lg shadow-xl p-4 border border-amber-600/30">
             <h2 className="text-lg md:text-xl font-semibold text-amber-400 mb-3 md:mb-4">
               Materials
@@ -403,6 +753,8 @@ function App() {
                 <li>• Drag to rotate view</li>
                 <li>• Scroll to zoom</li>
                 <li>• +/- to change layer</li>
+                <li>• R to rotate piece</li>
+                <li>• 1/2/3 for build modes</li>
               </ul>
             </div>
           </div>
