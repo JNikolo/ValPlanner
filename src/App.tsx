@@ -320,6 +320,7 @@ function App() {
   const placePiece = (x: number, y: number, z: number) => {
     console.log("placePiece called", x, y, z);
     console.log(materials);
+
     if (buildingMode === BuildingMode.DESTROY) {
       // Find and remove piece at this position
       const keys = Object.keys(grid);
@@ -340,25 +341,29 @@ function App() {
     if (buildingMode !== BuildingMode.BUILD) return;
 
     const key = `${x},${y},${z}`;
+    const existingPiece = grid[key];
 
-    setGrid((prev) => {
-      const newGrid = { ...prev };
-
-      if (newGrid[key]) {
-        // Piece already exists — remove it
-        updateMaterials(newGrid[key], "remove");
+    // Update grid and materials separately
+    if (existingPiece) {
+      // Remove existing piece
+      setGrid((prev) => {
+        const newGrid = { ...prev };
         delete newGrid[key];
-      } else {
-        // Add new piece
-        newGrid[key] = {
-          ...selectedPiece,
-          rotation: pieceRotation,
-        };
-        updateMaterials(selectedPiece, "add");
-      }
-
-      return newGrid;
-    });
+        return newGrid;
+      });
+      updateMaterials(existingPiece, "remove");
+    } else {
+      // Add new piece
+      const newPiece = {
+        ...selectedPiece,
+        rotation: pieceRotation,
+      };
+      setGrid((prev) => ({
+        ...prev,
+        [key]: newPiece,
+      }));
+      updateMaterials(selectedPiece, "add");
+    }
   };
 
   const removePiece = (key: string) => {
@@ -384,7 +389,10 @@ function App() {
 
       Object.entries(piece.materials).forEach(([material, amount]) => {
         if (action === "remove") {
-          newMaterials[material] = (newMaterials[material] || 0) - amount;
+          newMaterials[material] = Math.max(
+            0,
+            (newMaterials[material] || 0) - amount
+          );
           if (newMaterials[material] <= 0) {
             delete newMaterials[material];
           }
