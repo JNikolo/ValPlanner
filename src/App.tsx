@@ -307,9 +307,90 @@ function App() {
     setPieceRotation((prev) => (prev + 90) % 360);
   };
 
+  // Find nearest snap point for piece placement (Valheim-style)
+  const findNearestSnapPoint = (
+    hoverX: number,
+    hoverY: number,
+    hoverZ: number
+  ): [number, number, number] | null => {
+    const snapThreshold = 2.5; // Distance within which snapping occurs
+    let closestSnapPoint: [number, number, number] | null = null;
+    let closestDistance = snapThreshold;
+
+    // If no pieces exist, allow free placement
+    if (Object.keys(grid).length === 0) {
+      return [hoverX, hoverY, hoverZ];
+    }
+
+    // Get dimensions of the piece being placed
+    const newPieceWidth = selectedPiece.width;
+    const newPieceDepth = selectedPiece.depth;
+
+    // Adjust dimensions based on rotation (90° or 270° swap width and depth)
+    const rotatedWidth =
+      pieceRotation === 90 || pieceRotation === 270
+        ? newPieceDepth
+        : newPieceWidth;
+    const rotatedDepth =
+      pieceRotation === 90 || pieceRotation === 270
+        ? newPieceWidth
+        : newPieceDepth;
+
+    // Check each existing piece for snap points
+    Object.entries(grid).forEach(([key, piece]) => {
+      const [px, py, pz] = key.split(",").map(Number);
+
+      // Get existing piece dimensions (considering its rotation)
+      const existingWidth =
+        piece.rotation === 90 || piece.rotation === 270
+          ? piece.depth
+          : piece.width;
+      const existingDepth =
+        piece.rotation === 90 || piece.rotation === 270
+          ? piece.width
+          : piece.depth;
+
+      // Calculate possible snap positions on all 6 faces of the existing piece
+      const snapPositions: Array<[number, number, number]> = [
+        // Right face (X+)
+        [px + (existingWidth + rotatedWidth) / 2, py, pz],
+        // Left face (X-)
+        [px - (existingWidth + rotatedWidth) / 2, py, pz],
+        // Front face (Y+)
+        [px, py + (existingDepth + rotatedDepth) / 2, pz],
+        // Back face (Y-)
+        [px, py - (existingDepth + rotatedDepth) / 2, pz],
+        // Top face (Z+)
+        [px, py, pz + 1],
+        // Bottom face (Z-)
+        [px, py, pz - 1],
+      ];
+
+      // Find the closest snap position
+      snapPositions.forEach((snapPos) => {
+        const distance = Math.sqrt(
+          Math.pow(snapPos[0] - hoverX, 2) +
+            Math.pow(snapPos[1] - hoverY, 2) +
+            Math.pow(snapPos[2] - hoverZ, 2)
+        );
+
+        if (distance < closestDistance) {
+          closestDistance = distance;
+          closestSnapPoint = snapPos;
+        }
+      });
+    });
+
+    // Return snapped position or original if no snap point found
+    return closestSnapPoint || [hoverX, hoverY, hoverZ];
+  };
+
   const handleHover = (x: number, y: number, z: number) => {
     if (buildingMode === BuildingMode.BUILD) {
-      setPreviewPosition([x, y, z]);
+      const snappedPos = findNearestSnapPoint(x, y, z);
+      if (snappedPos) {
+        setPreviewPosition(snappedPos);
+      }
     }
   };
 
@@ -340,7 +421,12 @@ function App() {
 
     if (buildingMode !== BuildingMode.BUILD) return;
 
-    const key = `${x},${y},${z}`;
+    // Apply snapping before placement
+    const snappedPos = findNearestSnapPoint(x, y, z);
+    if (!snappedPos) return;
+
+    const [snappedX, snappedY, snappedZ] = snappedPos;
+    const key = `${snappedX},${snappedY},${snappedZ}`;
     const existingPiece = grid[key];
 
     // Update grid and materials separately
